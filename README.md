@@ -412,6 +412,19 @@ or final failure. Terminal unresolved orders remain fenced against new trading
 without indefinitely pausing unrelated monitoring. Already admitted HTTP requests
 cannot be recalled, and already spent API weight must still expire normally.
 
+Simultaneous triggers drain progressively. Before a close validation starts,
+the limiter requires capacity for the full pass plus confirmation: 493 weight
+with a history anchor, 853 without one, assuming one history page per read.
+The check does not charge weight; each actual request is still admitted and
+accounted for separately. Pending orders need only reconciliation capacity
+(124/244). This headroom prevents repeated permission checks from consuming
+the capacity needed to finish a close. Longer histories still paginate normally.
+Budget and HTTP 429 retry deadlines are journaled as `check_retry_at` and survive
+restarts. Waiting rules do not repeat HTTP checks or report recovery before
+their deadline; cancellation/access revocation still takes effect. On resuming,
+positions, source trigger and lifecycle history are checked again. Manual closure
+or reopening while waiting cannot cause a new position to inherit the rule.
+
 The rule follows your original position. Its fill history is checked even when
 the net position size is unchanged. Manual closure, reversal, TP/SL or liquidation
 ends that lifecycle; a reopened position does not inherit the rule. Incomplete,

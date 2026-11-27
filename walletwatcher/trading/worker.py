@@ -180,6 +180,11 @@ class AutocloseWorker:
         if rule['state'] == 'queued':
             self.activate(rule)
             return
+        if 'pending' not in rule and self.clock() < rule.get('check_retry_at', 0) and not invalid:
+            return False  # Waiting is not a successful check or a recovered incident.
+        if rule['state'] == 'closing' or rule.get('close_priority'):
+            rule['check_stage'] = 'waiting for complete close-check capacity'
+            self.requests.require_trading_capacity(self.close_check_weight(rule, pending='pending' in rule))
         market = Market(**rule['market'])
         rule['check_stage'] = 'reading your trading account position'
         current, stamp = self.api.position(rule['address'], market)
@@ -191,6 +196,10 @@ class AutocloseWorker:
         # Protect every remaining validation, quote, send and reconciliation
         # request as soon as the source trigger is observed, even before POST.
         self.set_close_priority(rule, source_triggered)
+        if source_triggered and 'pending' not in rule:
+            rule['check_stage'] = 'waiting for complete close-check capacity'
+            # Own/source snapshots have already been paid for in this pass.
+            self.requests.require_trading_capacity(self.close_check_weight(rule) - 4)
         rule['check_stage'] = 'checking your position fill history'
         fills = self.api.fills(rule['address'], rule['checkpoint'], stamp,
                                anchor=rule.get('history_anchor'))
@@ -223,6 +232,15 @@ class AutocloseWorker:
         if self.clock() < max(rule.get('last_send', 0) + MIN_RETRY_INTERVAL, rule.get('next_attempt_at', 0)):
             return
         self.submit_close(rule, market, current)
+
+    @staticmethod
+    def close_check_weight(rule, *, pending=False):
+        history = REQUEST_WEIGHTS['userFillsByTime'] + (0 if rule.get('history_anchor') else REQUEST_WEIGHTS['userFills'])
+        if pending:
+            return 2 + history + REQUEST_WEIGHTS['orderStatus']
+        # Validation and IOC, plus the next position/history/status reconciliation.
+        return (4 + 2 * history + 2 * REQUEST_WEIGHTS['userRole'] + 2 + 2 + REQUEST_WEIGHTS['exchange']
+                + 2 + history + REQUEST_WEIGHTS['orderStatus'])
 
     def activate(self, rule):
         if 'activation_deadline' not in rule:
@@ -404,7 +422,7 @@ class AutocloseWorker:
     def process_rule(self, rule):
         self.requests.set_trading_rule(rule['id'])
         try:
-            self.step(rule)
+            checked = self.step(rule)
         except DataFetchError as error:
             if rule['state'] == 'queued':
                 self.activation_failed(rule, error)
@@ -425,7 +443,7 @@ class AutocloseWorker:
                         'account data or credentials could not be verified. '
                         'No further orders will be sent; check your account.')
         else:
-            if rule['state'] != 'queued' and 'check_error_since' in rule:
+            if checked is not False and rule['state'] != 'queued' and 'check_error_since' in rule:
                 rule.pop('check_error_since')
                 rule.pop('check_delay_notified', None)
                 rule['last_check_recovered_at'] = self.clock()
@@ -434,6 +452,8 @@ class AutocloseWorker:
 
     def check_failed(self, rule, error):
         now = self.clock()
+        if error.reason in ('budget', 'rate_limit') and error.retry_after > 0 and 'pending' not in rule:
+            rule['check_retry_at'] = now + error.retry_after
         stage = rule.get('check_stage', 'checking account data')
         detail = error.diagnostic()
         previous = rule.get('last_check_error', {})

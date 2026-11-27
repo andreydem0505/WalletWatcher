@@ -362,6 +362,16 @@ TP выводится с `🟢`, SL — с `🔴`, только при нали�
 - После обнаружения условия закрытия оно получает **исключительный приоритет**:
   обычные REST-запросы мониторинга и `/my`, регистрация и проверки ожидающих
   правил уступают место валидации, отправке, повторам и сверке закрытия.
+- Массовое закрытие выполняется постепенно: перед проходом закрытия общий
+  лимитер проверяет ёмкость полного прохода и следующей сверки (493 с anchor,
+  853 без него для одной страницы истории). Это проверка допуска, а не списание
+  веса; каждый HTTP дополнительно резервируется обычным способом. Для pending
+  проверяется только сверка (124/244), без новой отправки. `check_retry_at`
+  сохраняет срок повторной проверки по `retry_after` для budget/rate_limit.
+  До срока HTTP не выполняется и инцидент не считается завершённым; отмена и
+  отзыв доступа обрабатываются и во время ожидания. После ожидания источник,
+  позиция и история проверяются заново. Прогноз одной страницы не отменяет
+  пагинацию и остановку при разрыве истории. Старые правила без поля совместимы.
 - Паузы `DataFetchError` с причиной `trading_priority` или `trading_capacity`
   не увеличивают failures и backoff кошелька. Приоритет восстанавливается из журнала при перезапуске и
   сохраняется при аварии обработчика до его восстановления. Завершение,
@@ -441,7 +451,8 @@ python3.12 -m venv /tmp/walletwatcher-tests
 - `/my`: `test_personal_accounts.py`, `test_personal_concurrency.py`,
   `test_wallet_portfolio.py`, `test_websocket_snapshot.py`.
 - Торговля: `test_autoclose.py`, `test_autoclose_activation.py`,
-  `test_autoclose_budget.py`, `test_autoclose_budget_notices.py`, `test_scheduled_budget.py`, **`test_close_priority.py`**.
+  `test_autoclose_budget.py`, `test_autoclose_budget_notices.py`, `test_scheduled_budget.py`,
+  **`test_close_priority.py`**, `test_mass_autoclose.py`.
 - Очередь, хранение, конкурентность, восстановление и запуск: `test_delivery.py`,
   `test_reliability.py`, `test_validation.py`, `test_lifecycle.py`, `test_container.py`.
 

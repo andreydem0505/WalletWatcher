@@ -437,6 +437,10 @@ class ArmedRuleTests(ApplicationFixture):
         self.clock.advance(1)
         self.exchange.trade(10)
         self.worker.cycle()
+        self.assertTrue(self.store.active())  # The persisted budget deadline still applies.
+        self.assertFalse(self.exchange.orders)
+        self.clock.advance(rule['check_retry_at'] - self.clock())
+        self.worker.cycle()
         self.assertFalse(self.store.active())
         self.assertIn('your original position was closed or reversed', self.jobs()[-1]['text'])
 

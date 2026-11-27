@@ -204,6 +204,25 @@ class RequestBudget:
                                      submitted=False)
             return self._reserve_weight(operation)
 
+    def require_trading_capacity(self, weight):
+        """Admit a complete close pass without charging or bypassing request checks.
+
+        The exclusive closing rule executes sequentially; ordinary requests
+        cannot consume this headroom while its pass is running.
+        """
+        with self.lock:
+            now = self.clock()
+            if now < self.blocked_until:
+                raise DataFetchError('Hyperliquid rate-limit cooldown is active', reason='rate_limit',
+                                     retry_after=self.blocked_until - now, submitted=False)
+            while self.calls and self.calls[0][0] <= now - WINDOW_SECONDS:
+                self.calls.popleft()
+            total = sum(call[1] for call in self.calls)
+            if total + weight > self.limit:
+                raise DataFetchError('Waiting for capacity for a complete close validation',
+                                     reason='budget', retry_after=self._retry_after(now, total, weight),
+                                     submitted=False)
+
     def _reserve_weight(self, operation):
         now = self.clock()
         while self.calls and self.calls[0][0] <= now - WINDOW_SECONDS:

@@ -59,6 +59,9 @@ class HyperliquidClient:
     def satisfy_trading_request(self, operation):
         self.budget.satisfy_trading_request(operation)
 
+    def require_trading_capacity(self, weight):
+        self.budget.require_trading_capacity(weight)
+
     def finish_trading_cycle(self, active_rules):
         self.budget.finish_trading_cycle(active_rules)
 
