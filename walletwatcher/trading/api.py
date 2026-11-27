@@ -63,6 +63,8 @@ class TradingAPI:
             if timestamp <= 0:
                 raise TradingError('Missing position snapshot timestamp.')
             self.cache[key] = (positions, timestamp)
+        else:
+            self.client.satisfy_trading_request('clearinghouseState')
         positions, timestamp = self.cache[key]
         return decimal(positions.get(market.coin, '0')), timestamp
 
@@ -84,6 +86,9 @@ class TradingAPI:
         anchor_id = (anchor['time'], anchor['coin'], str(anchor['tid'])) if anchor else None
         cache_key = ('fills', address, start, end, anchor_id)
         if not fresh and cache_key in self.cache:
+            self.client.satisfy_trading_request('userFillsByTime')
+            if anchor is None:
+                self.client.satisfy_trading_request('userFills')
             return self.cache[cache_key]
         if anchor is None:
             # Bootstrap old/new rules once. Subsequent checks request only the

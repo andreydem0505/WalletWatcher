@@ -15,6 +15,62 @@ from walletwatcher.trading.worker import AutocloseWorker
 
 
 class BudgetTests(ApplicationFixture):
+    def test_cached_history_satisfies_pending_demand_without_another_http_request(self):
+        client, session = self.make_client(200)
+        session.post.return_value.json.return_value = []
+        client.personal_session_factory = lambda: session
+        api = TradingAPI(client)
+        self.addCleanup(api.close)
+        client.set_trading_priority(True)
+        client.set_trading_rule('first')
+        history = api.fills(OTHER, 1, 2)
+        for _ in range(5):
+            client.budget.reserve('meta')
+        client.set_trading_rule('second')
+        for operation in ('userFills', 'userFillsByTime'):
+            with self.assertRaises(DataFetchError):
+                client.budget.reserve(operation)
+        self.assertEqual(client.request_status()['pending'], 120)
+        calls = [list(call) for call in client.calls]
+        self.assertIs(api.fills(OTHER, 1, 2), history)
+        self.assertEqual(client.request_status()['pending'], 0)
+        self.assertEqual(list(client.calls), calls)
+        self.assertEqual(session.post.call_count, 2)
+
+    def test_fresh_history_does_not_clear_pending_demand_using_cached_data(self):
+        client, session = self.make_client(200)
+        session.post.return_value.json.return_value = []
+        client.personal_session_factory = lambda: session
+        api = TradingAPI(client)
+        self.addCleanup(api.close)
+        client.set_trading_priority(True)
+        client.set_trading_rule('rule')
+        api.fills(OTHER, 1, 2)
+        for _ in range(5):
+            client.budget.reserve('meta')
+        with self.assertRaises(DataFetchError):
+            api.fills(OTHER, 1, 2, fresh=True)
+        self.assertEqual(client.request_status()['pending'], 120)
+        self.assertEqual(session.post.call_count, 2)
+
+    def test_satisfied_demand_is_scoped_to_the_current_rule_and_operation(self):
+        client, _ = self.make_client(200)
+        for _ in range(10):
+            client.budget.reserve('meta')
+        client.set_trading_priority(True)
+        for rule, operation in (('first', 'clearinghouseState'), ('first', 'userFills'),
+                                ('second', 'clearinghouseState')):
+            client.set_trading_rule(rule)
+            with self.assertRaises(DataFetchError):
+                client.budget.reserve(operation)
+        client.satisfy_trading_request('clearinghouseState')
+        pending = next(iter(client.trading_waiters.values()))
+        self.assertEqual(pending, {('first', 'clearinghouseState'): 2, ('first', 'userFills'): 120})
+        client.set_trading_priority(False, release=False)
+        client.set_trading_rule('first')
+        client.satisfy_trading_request('userFills')
+        self.assertEqual(client.request_status()['pending'], 120)
+
     def make_client(self, budget=1000):
         session = Mock()
         session.post.return_value.status_code = 200
@@ -273,6 +329,47 @@ class ArmedRuleTests(ApplicationFixture):
         self.rule = self.store.create(1, WALLET, 'xyz:SPCX', self.app.credentials.version(1))
         self.exchange.market_value = self.exchange.market('xyz:SPCX')
         self.worker.cycle()
+
+    def test_two_rules_sharing_positions_clear_pending_after_budget_recovery(self):
+        self.store.create(1, WALLET, 'xyz:OTHER', self.app.credentials.version(1))
+        self.worker.cycle()
+        session = Mock()
+
+        def response(*args, **kwargs):
+            payload = kwargs['json']
+            result = Mock(status_code=200)
+            if payload['type'] == 'clearinghouseState':
+                size = '100' if payload['user'] == WALLET else '10'
+                data = dict(time=int(self.clock() * 1000), assetPositions=[
+                    dict(position=dict(coin=coin, szi=size)) for coin in ('xyz:SPCX', 'xyz:OTHER')])
+            else:
+                data = []
+            result.json.return_value = data
+            return result
+
+        session.post.side_effect = response
+        client = HyperliquidClient(session, clock=self.clock, personal_session_factory=lambda: session)
+        self.addCleanup(client.close)
+        self.worker.requests = client
+        self.worker.api = TradingAPI(client)
+        self.addCleanup(self.worker.api.close)
+        for _ in range(50):
+            client.budget.reserve('meta')
+        with self.assertLogs('walletwatcher.trading.worker', level='WARNING'):
+            self.worker.cycle()
+        self.assertEqual(client.request_status()['pending'], 2)
+        session.post.assert_not_called()
+        for seconds in (60, 5, 5):
+            self.clock.advance(seconds)
+            session.post.reset_mock()
+            self.worker.cycle()
+            diagnostics = client.request_status()
+            self.assertEqual(diagnostics['pending'], 0)
+            self.assertEqual(diagnostics['cooldown'], 0)
+            self.assertLess(diagnostics['used'], 1000)
+            self.assertTrue(all('check_error_since' not in rule for rule in self.store.active()))
+            self.assertEqual(sum(call.kwargs['json']['type'] == 'clearinghouseState'
+                                 for call in session.post.call_args_list), 2)
 
     def test_source_and_original_lifecycle_are_checked_every_poll(self):
         checkpoint = self.store.active()[0]['checkpoint']

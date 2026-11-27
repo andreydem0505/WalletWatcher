@@ -156,6 +156,19 @@ class RequestBudget:
     def set_trading_rule(self, rule_id):
         self.worker.trading_rule = rule_id
 
+    def satisfy_trading_request(self, operation):
+        """A valid shared response can fulfill demand without another reservation."""
+        with self.lock:
+            if getattr(self.worker, 'trading', False):
+                self._clear_trading_demand(operation)
+
+    def _clear_trading_demand(self, operation):
+        owner = threading.current_thread()
+        pending = self.trading_waiters.get(owner, {})
+        pending.pop((getattr(self.worker, 'trading_rule', None), operation), None)
+        if not pending:
+            self.trading_waiters.pop(owner, None)
+
     def finish_trading_cycle(self, active_rules):
         # Retry backoff must not release a rule's priority; cancellation must.
         with self.lock:
@@ -244,10 +257,7 @@ class RequestBudget:
         if total + weight > self.limit and weight <= self.limit:
             self.trading_waiters.setdefault(owner, {})[key] = weight
         else:
-            pending = self.trading_waiters.get(owner, {})
-            pending.pop(key, None)
-            if not pending:
-                self.trading_waiters.pop(owner, None)
+            self._clear_trading_demand(operation)
 
     def _retry_after(self, now, total, required):
         retry_at = now + WINDOW_SECONDS

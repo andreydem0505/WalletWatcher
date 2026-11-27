@@ -381,6 +381,11 @@ If a trading request cannot fit, its required weight is dynamically protected
 from ordinary requests until it is admitted or no longer needed. Other free
 capacity remains available to monitoring. Smaller trading requests do not clear
 a larger pending request's priority. No fixed 600-unit reserve is held.
+A shared position/history response from the current trading pass also satisfies
+the corresponding rule's pending demand, without charging another request.
+Other rules and operations keep their reservations; fresh pre-order checks still
+bypass the cache. `Pending trading demand` in `/health` reports request weight,
+not a number of orders or rules.
 Already spent weight cannot be reclaimed: trading may still wait for earlier
 requests to leave the rolling window. The total never exceeds 1000. Local budget
 refusal delays only the request that does not fit; a genuine HTTP 429 still
