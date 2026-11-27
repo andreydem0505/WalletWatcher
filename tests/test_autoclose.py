@@ -310,8 +310,10 @@ class RuleTests(ApplicationFixture):
 
     def test_access_revocation_cancels_without_sending_to_removed_chat(self):
         self.arm()
-        before = len(self.jobs())
+        self.assertTrue(any(job['chat'] == 1 for job in self.jobs()))
         self.app.config = replace(self.config, chat_ids=(2,))
+        self.assertFalse(any(job['chat'] == 1 for job in self.jobs()))
+        before = len(self.jobs())
         self.trigger()
         self.assertEqual(len(self.jobs()), before)
         self.assertFalse(self.exchange.orders)

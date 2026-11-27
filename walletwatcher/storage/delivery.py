@@ -20,6 +20,7 @@ class DeliveryQueue:
         self.edit_interval = edit_interval
         self.chat_interval = chat_interval
         self.global_interval = global_interval
+        self.allowed = lambda chat, key: True
         self.lock = threading.RLock()
         self.db = sqlite3.connect(str(path), timeout=10, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -70,7 +71,7 @@ class DeliveryQueue:
         """Caller owns lock/transaction; allows business state and reply to commit together."""
         if not text:
             return
-        persistent = key is not None
+        persistent = key is not None and not key.startswith('broadcast:')
         key = key or 'reply:' + uuid4().hex
         receipt = self.db.execute('SELECT * FROM receipts WHERE key=?', (key,)).fetchone()
         pending = self.db.execute('SELECT * FROM outbox WHERE key=?', (key,)).fetchone()
@@ -105,7 +106,13 @@ class DeliveryQueue:
             rows = self.db.execute('SELECT key, chat FROM outbox').fetchall()
             self.db.executemany('DELETE FROM outbox WHERE key=?',
                                 [(row['key'],) for row in rows
-                                 if row['chat'] not in set(recipients) | set(reply_chats or [])])
+                                 if row['chat'] not in set(recipients) | set(reply_chats or [])
+                                 or not self.allowed(row['chat'], row['key'])])
+
+    def _discard(self, job):
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM outbox WHERE key=? AND chat=?', (job['key'], job['chat']))
+            self.db.execute('DELETE FROM receipts WHERE key=?', (job['key'],))
 
     def pending_count(self):
         with self.lock:
@@ -170,6 +177,11 @@ class DeliveryQueue:
             ''', (now, now, self.edit_interval, now)).fetchone()
             if job is None:
                 return False
+            if not self.allowed(job['chat'], job['key']):
+                # Already inside a transaction: do not nest connection contexts.
+                self.db.execute('DELETE FROM outbox WHERE key=?', (job['key'],))
+                self.db.execute('DELETE FROM receipts WHERE key=?', (job['key'],))
+                return True
             self._set_metadata('telegram_due', now + self.global_interval)
             self.db.execute('INSERT OR REPLACE INTO chats VALUES (?, ?)',
                             (job['chat'], now + self.chat_interval))
@@ -178,6 +190,9 @@ class DeliveryQueue:
             kwargs = dict(chat_id=job['chat'], text=job['text'],
                           parse_mode='HTML' if job['html'] else '',
                           disable_web_page_preview=True, timeout=20)
+            if not self.allowed(job['chat'], job['key']):
+                self._discard(job)
+                return True
             if editing:
                 self.bot.edit_message_text(message_id=job['message_id'], **kwargs)
                 message_id = job['message_id']

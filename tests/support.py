@@ -41,7 +41,7 @@ class ApplicationFixture(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.config = Config('12345:test', (1, 2), 1, 'PROD',
+        self.config = Config('12345:test', (1, 2), 1, 'PROD', poll_interval=5,
                              wallets_file=self.root / 'wallets.txt',
                              database_file=self.root / 'state.sqlite3')
         self.sender = Mock()

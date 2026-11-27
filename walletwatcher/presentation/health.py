@@ -8,7 +8,7 @@ from walletwatcher.presentation.attention import (
 )
 from walletwatcher.presentation.commands import format_timestamp, html_messages
 
-WORKER_NAMES = ('monitor', 'delivery', 'polling', 'personal', 'autoclose')
+WORKER_NAMES = ('exchange', 'delivery', 'polling', 'personal')
 
 
 def _monitoring_details(monitoring, pause, pause_reason):

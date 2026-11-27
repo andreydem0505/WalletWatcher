@@ -151,7 +151,7 @@ class HealthCommandTests(ApplicationFixture):
         self.app.personal_pending.add(1)
         self.app.supervisor = Mock()
         self.app.supervisor.diagnostics.return_value = {
-            'monitor': dict(state='running', heartbeat_age=2, restart_in=0),
+            'exchange': dict(state='running', heartbeat_age=2, restart_in=0),
             'personal': dict(state='stalled', heartbeat_age=181, restart_in=0),
             'delivery': dict(state='awaiting restart', heartbeat_age=4, restart_in=1.2),
         }
@@ -161,7 +161,7 @@ class HealthCommandTests(ApplicationFixture):
         self.assertIn('Wallets with failures: 1', text)
         self.assertIn('Last cycle: 1970-01-01 05:46:40', text)
         self.assertIn('Oldest wallet success: 1970-01-01 05:45:35 (65s ago)', text)
-        self.assertNotIn('monitor: running; heartbeat', text)
+        self.assertNotIn('exchange: running; heartbeat', text)
         self.assertIn('personal: stalled; heartbeat 181s ago', text)
         self.assertIn('delivery: awaiting restart; heartbeat 4s ago; retry in 2s', text)
         for line in ('Wallets: 3; never checked: 1', 'Wallets with failures: 1',
@@ -310,7 +310,7 @@ class HealthCommandTests(ApplicationFixture):
         self.command()
         self.assertEqual(len(self.jobs()), 1)
         self.assertEqual(self.report(), '<b>✅ Health: OK</b>\n'
-                         'Wallets: 2 | Workers: 5/5\n'
+                         'Wallets: 2 | Workers: 4/4\n'
                          'API: 350/1000 | Pending notifications: 0\n'
                          'Your autoclose rules: 1\n')
         self.http.session.post.assert_not_called()
@@ -393,14 +393,14 @@ class HealthCommandTests(ApplicationFixture):
     def test_missing_and_failed_workers_expand_only_worker_details(self):
         self.ready()
         workers = self.app.supervisor.diagnostics.return_value
-        del workers['autoclose']
+        del workers['exchange']
         workers['personal']['state'] = 'stalled'
         self.command()
         text = self.report()
-        self.assertIn('Workers: 3/5', text)
-        self.assertIn('autoclose: not started', text)
+        self.assertIn('Workers: 2/4', text)
+        self.assertIn('exchange: not started', text)
         self.assertIn('personal: stalled', text)
-        self.assertNotIn('monitor: running', text)
+        self.assertNotIn('exchange: running', text)
         self.assertNotIn('<b>Monitoring</b>', text)
 
     def test_budget_failure_shows_only_budget_details_and_disappears_after_recovery(self):
@@ -453,7 +453,7 @@ class HealthCommandTests(ApplicationFixture):
         self.app.autoclose_store.save(rule)
         self.command(kind='group')
         self.assertEqual(self.report(), '<b>✅ Health: OK</b>\n'
-                         'Wallets: 2 | Workers: 5/5\nAPI: 0/1000 | Pending notifications: 0\n')
+                         'Wallets: 2 | Workers: 4/4\nAPI: 0/1000 | Pending notifications: 0\n')
 
     def test_health_classification_is_independent_of_diagnostic_wording(self):
         self.ready()

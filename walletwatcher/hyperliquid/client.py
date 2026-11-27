@@ -47,8 +47,11 @@ class HyperliquidClient:
     def blocked_until(self):
         return self.budget.blocked_until
 
-    def set_trading_priority(self, enabled):
-        self.budget.set_trading_priority(enabled)
+    def set_trading_priority(self, enabled, *, release=True):
+        self.budget.set_trading_priority(enabled, release=release)
+
+    def polling_interval(self, minimum, ordinary_weight, **forecast):
+        return self.budget.polling_interval(minimum, ordinary_weight, **forecast)
 
     def set_trading_rule(self, rule_id):
         self.budget.set_trading_rule(rule_id)

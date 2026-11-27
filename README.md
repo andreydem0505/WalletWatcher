@@ -35,7 +35,9 @@ operations used by the autoclose worker, and `TradingAPI` implements them using
 the managed client. Persistent rule/attempt formats are unchanged.
 `Application` composes these adapters and supervises workers. The Telegram
 controller parses commands; monitoring and portfolio services own their state
-and loops. Shared settings keep access changes visible to every service.
+and processing. `services/exchange.py` schedules monitoring and autoclose on one
+supervised thread; Telegram polling, delivery and portfolio jobs stay independent.
+Shared settings keep access changes visible to every service.
 The autoclose worker receives credentials, live access checks, shared request
 control and shutdown explicitly through narrow contracts in `trading/ports.py`;
 it neither receives the application nor constructs an exchange adapter.
@@ -124,6 +126,13 @@ maximum fill-response weight before a request. Other software on the same IP
 can still cause 429 responses; the shared cooldown observes `Retry-After`, including
 HTTP dates. More wallets/dexes increase polling latency.
 
+Numeric reservations are committed to the `request_budget` table in SQLite before
+HTTP; successful fill responses update their actual weight. Recent spending and
+HTTP 429 cooldown survive process restarts and bot-token changes. A missing or
+invalid journal causes a conservative 60-second startup wait, including the first
+upgrade from a version without this table. An unavailable journal prevents new
+HTTP submissions. No addresses, credentials or request payloads are stored in it.
+
 Sources: [perpetual account API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals),
 [fills API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint),
 [request limits](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits),
@@ -208,7 +217,8 @@ autoclose priority may add a short status line.
 
 Only affected components receive detailed sections. Monitoring expands for failed
 or never-checked wallets, a missing cycle, or data/cycles older than
-`max(60 seconds, 3 * POLL_INTERVAL)`. All five workers must be present and running.
+`max(60 seconds, 3 * POLL_INTERVAL)`. All four workers must be present and running:
+`exchange`, `delivery`, `polling`, and `personal`.
 API details expand for exchange cooldown, waiting trading requests or an exhausted
 budget; yielding to scheduled/triggered autoclose alone is normal. Telegram
 details expand for retries, delivery cooldown, chat wait over 10 seconds or a
@@ -323,9 +333,32 @@ snapshot shows **less than 10%** remaining in the original direction, the bot
 closes your entire current position in that ticker, in either direction.
 Exactly 10% does not trigger. Source increases do not reset the baseline; a
 source reversal counts as a full close. A temporary dip and recovery between
-checks does not trigger. Checks run in a separate supervised worker, with
-`POLL_INTERVAL` between cycles; API cooldowns and request time can delay them.
-The worker has its own HTTP session and shares the application's IP rate budget.
+checks does not trigger. Checks run on the same supervised `exchange` thread as
+ordinary wallet monitoring. Each autoclose pass is followed by individual due
+wallet polls, oldest deadline first. The next autoclose pass takes precedence
+over completing a wallet sweep. Fixed 0.2-second per-wallet and one-second
+end-of-sweep sleeps have been removed. An in-progress HTTP request cannot be
+preempted, so a slow wallet can delay the next trading pass.
+`POLL_INTERVAL` is the minimum polling interval, defaulting to one second. The
+shared limiter increases the effective interval when the estimated recurring
+trading cost plus wallet/DEX snapshot cost would exhaust the 1000-unit minute.
+The estimate retains headroom for a maximum history reservation and follows
+observed trading costs. Large fills responses, portfolio traffic and actual
+HTTP 429 can still defer requests; every request must pass the same budget.
+Existing explicit `POLL_INTERVAL` settings are honored as the minimum.
+The interval also leaves headroom for an ordinary monitor fill request (up to
+120 weight) and allows for one nonempty fill page per round. A wallet waiting
+for capacity yields to other due wallets without increasing its failure count.
+Large pages or many simultaneous position changes can still require deferred
+polls; the shared limiter admits every actual request separately.
+Committed wallet/rule additions, removals, cancellations and configuration
+changes wake the scheduler so it re-reads rules and recalculates the interval.
+An already running HTTP request must finish before the wake-up is processed.
+Previously scheduled successful wallet checks are rebased from their last
+successful monotonic timestamp when the effective interval changes. Reducing
+load therefore shortens existing deadlines too; error backoff and budget
+deferrals keep their retry deadlines.
+Trading keeps its own HTTP session and shares the application's IP rate budget.
 Wallet/DEX snapshots are shared between rules within a cycle; a fresh user
 snapshot is mandatory immediately before each order.
 While rules are waiting for their source trigger, monitoring and `/my` can use
@@ -336,7 +369,8 @@ a complete waiting-rule check (two position snapshots plus the maximum fill-page
 weight), including bootstrap history if no
 saved anchor exists. Weight expiring before that deadline remains available now.
 This avoids monitoring consuming the capacity needed for the next poll, without
-lengthening `POLL_INTERVAL` or skipping position lifecycle checks. With a saved
+skipping position lifecycle checks. The forecast uses the effective polling
+interval selected by the shared scheduler. With a saved
 anchor, one protected check needs at least 124 weight units. Repeated checks use
 their observed response weights, with a floor for a quiet cycle (25 per anchored
 rule); the forecast retains headroom for one maximum-size reservation. The
@@ -474,12 +508,17 @@ References: [Hyperliquid account API](https://hyperliquid.gitbook.io/hyperliquid
 ## Telegram delivery and retry behaviour
 
 All sends and edits, including replies, pass through one SQLite-backed outbox.
+Changing configuration removes queued messages whose recipients lost access.
+Delivery also checks current access when selecting a job and immediately before
+send/edit, so late portfolio or trade notices cannot bypass revocation. Wallet
+alerts and broadcasts follow `MODE` recipients; personal replies and trade
+notices require `CHAT_IDS` membership even when the recipient is the test admin.
 Changes to the same wallet/chat replace pending text, so a burst of updates
 produces the latest state rather than a growing queue of obsolete edits.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `POLL_INTERVAL` | 5 seconds | Minimum interval between successful checks of one wallet |
+| `POLL_INTERVAL` | 1 second | Minimum wallet/autoclose interval; effective pacing grows with API workload |
 | `EDIT_INTERVAL` | 15 seconds | Minimum interval between updates of the same alert |
 | `CHAT_INTERVAL` | 3.1 seconds | Minimum interval between send/edit requests in one chat |
 | `GLOBAL_INTERVAL` | 0.1 seconds | Minimum interval between outbound message requests |
@@ -514,7 +553,8 @@ Hyperliquid requests have connect/read timeouts of 5/15 seconds. HTTP status,
 JSON structure and numerical values are checked. A failed wallet receives its
 own retry delay and does not stop the rest of the monitoring cycle.
 
-Monitoring, polling, personal commands and delivery use separate threads. Unexpected thread exits
+Monitoring and autoclose share one exchange thread. Telegram polling, portfolio
+requests and delivery each have an independent thread. Unexpected thread exits
 are restarted after five seconds. A stalled thread causes the process to exit;
 `walletwatcher.infrastructure.supervisor` replaces it. The supervisor also watches a process heartbeat,
 terminates an unresponsive child, and kills it if graceful termination exceeds

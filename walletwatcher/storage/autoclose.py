@@ -4,9 +4,10 @@ from uuid import uuid4
 
 
 class AutocloseStore:
-    def __init__(self, outbox, bot_id):
+    def __init__(self, outbox, bot_id, *, on_change=lambda: None):
         self.outbox, self.db, self.lock = outbox, outbox.db, outbox.lock
         self.bot_id = str(bot_id)
+        self.on_change = on_change
         with self.lock, self.db:
             self.db.executescript('''
                 CREATE TABLE IF NOT EXISTS autoclose_rules (
@@ -35,7 +36,8 @@ class AutocloseStore:
                         version=version, state='queued', attempts=0, filled='0', value='0')
             self.db.execute('INSERT INTO autoclose_rules VALUES (?,?,?,?,?,1,0,?)',
                             (rule['id'], self.bot_id, user, wallet, ticker, json.dumps(rule)))
-            return rule
+        self.on_change()
+        return rule
 
     def active(self):
         with self.lock:
@@ -67,6 +69,7 @@ class AutocloseStore:
         with self.lock, self.db:
             self.db.execute('UPDATE autoclose_rules SET cancelled=1 WHERE bot_id=? AND wallet=? AND active=1',
                             (self.bot_id, wallet))
+        self.on_change()
 
     def cancelled(self, rule):
         with self.lock:
@@ -83,7 +86,10 @@ class AutocloseStore:
             if ticker is not None:
                 query += ' AND ticker=?'
                 args.append(ticker)
-            return self.db.execute(query, args).rowcount
+            changed = self.db.execute(query, args).rowcount
+        if changed:
+            self.on_change()
+        return changed
 
     def finish(self, rule, state, text, notify=True, update_terminal=False, attempt=None):
         with self.lock, self.db:

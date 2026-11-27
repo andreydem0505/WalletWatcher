@@ -10,9 +10,11 @@ from telebot import apihelper
 
 from walletwatcher.config import Config, ConfigError
 from walletwatcher.hyperliquid.client import HyperliquidClient
+from walletwatcher.hyperliquid.rate_limit import RequestBudget
 from walletwatcher.infrastructure.runtime import InstanceLock, WorkerSupervisor, configure_logging, in_docker
 from walletwatcher.presentation.telegram import TelegramController
 from walletwatcher.services.access import AutocloseAccess
+from walletwatcher.services.exchange import ExchangeService
 from walletwatcher.services.health import HealthService
 from walletwatcher.services.messaging import Replies
 from walletwatcher.services.monitoring import MonitoringService
@@ -21,6 +23,7 @@ from walletwatcher.services.settings import Settings
 from walletwatcher.storage.autoclose import AutocloseStore
 from walletwatcher.storage.credentials import CredentialsStore
 from walletwatcher.storage.delivery import DeliveryQueue
+from walletwatcher.storage.request_budget import RequestBudgetStore
 from walletwatcher.trading.api import TradingAPI
 from walletwatcher.trading.worker import AutocloseWorker
 
@@ -31,9 +34,9 @@ class Application:
     """Wire components and retain entry points that delegate to their owners."""
 
     def __init__(self, config, bot=None, client=None, outbox=None):
+        self.exchange_changed = threading.Event()
         self.settings = Settings(config)
         self.bot = bot or telebot.TeleBot(config.token, threaded=False)
-        self._client = client or HyperliquidClient(perp_dexs=config.perp_dexs)
         self.outbox = outbox or DeliveryQueue(
             self.bot, config.database_file, config.edit_interval,
             config.chat_interval, config.global_interval)
@@ -41,13 +44,18 @@ class Application:
         started_at = time.monotonic()
         bot_id = config.token.split(':', 1)[0]
         self.outbox.bind_bot(bot_id)
+        self._client = client if client is not None else HyperliquidClient(
+            perp_dexs=config.perp_dexs,
+            budget=RequestBudget(store=RequestBudgetStore(self.outbox.db, self.outbox.lock)))
         self.credentials = CredentialsStore(
             self.outbox.db, self.outbox.lock, bot_id,
             config.database_file.with_name('credentials.key'))
-        self.autoclose_store = AutocloseStore(self.outbox, bot_id)
+        self.autoclose_store = AutocloseStore(self.outbox, bot_id, on_change=self.exchange_changed.set)
         self.replies = Replies(self.settings, self.outbox)
+        self.outbox.allowed = self.replies.allows_delivery
         self.monitoring = MonitoringService(self.settings, self.client, self.outbox,
-                                            self.stop, self.autoclose_store.cancel_source)
+                                            self.stop, self.autoclose_store.cancel_source,
+                                            on_change=self.exchange_changed.set)
         self.portfolios = PortfolioService(self.settings, self.client, self.credentials,
                                           self.outbox, self.stop, self.replies.reply)
         self.diagnostics = HealthService(self.settings, self.monitoring, self.portfolios,
@@ -56,6 +64,8 @@ class Application:
         self.autoclose = AutocloseWorker(
             self.autoclose_store, TradingAPI(self.client), credentials=self.credentials,
             access=self.autoclose_access, requests=self.client, stop=self.stop)
+        self.exchange = ExchangeService(self.monitoring, self.autoclose, self.stop,
+                                        changed=self.exchange_changed)
         self.commands = TelegramController(
             self.settings, self.bot, self.client, self.outbox, self.stop, self.credentials,
             self.autoclose_store, self.monitoring, self.portfolios, self.diagnostics, self.replies)
@@ -79,6 +89,12 @@ class Application:
     @config.setter
     def config(self, value):
         self.settings.config = value
+        with self.monitoring.lock:
+            wallets = tuple(self.monitoring.accounts)
+        try:
+            self.outbox.prune(wallets, value.recipients, value.chat_ids)
+        finally:
+            self.exchange_changed.set()
 
     @property
     def accounts(self):
@@ -86,7 +102,10 @@ class Application:
 
     @accounts.setter
     def accounts(self, value):
-        self.monitoring.accounts = value
+        with self.monitoring.lock:
+            self.monitoring.accounts = value
+            self.monitoring.deferred_polls.clear()
+        self.exchange_changed.set()
 
     @property
     def lock(self):
@@ -177,11 +196,10 @@ class Application:
     def run(self):
         supervisor = WorkerSupervisor(self.stop, self.config.watchdog_timeout)
         self.supervisor = supervisor
-        supervisor.add('monitor', self.monitor)
+        supervisor.add('exchange', self.exchange.run)
         supervisor.add('delivery', lambda beat: self.outbox.run(self.stop, beat))
         supervisor.add('polling', self.polling)
         supervisor.add('personal', self.personal_worker)
-        supervisor.add('autoclose', self.autoclose.run)
         heartbeat_path = os.getenv('WALLETWATCHER_HEARTBEAT')
         try:
             self.broadcast('Bot restarted')

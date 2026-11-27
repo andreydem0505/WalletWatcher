@@ -337,7 +337,7 @@ class AutocloseWorker:
             | {rule['id'] for rule, _ in self.store.unresolved()})
         self.schedule_next_check(active, delay=self.access.poll_interval)
 
-    def schedule_next_check(self, rules, delay):
+    def schedule_next_check(self, rules, delay, *, interval=None):
         # A waiting rule reads own/source positions and then a fill page. Keep
         # enough capacity for one complete pass, not just its largest request:
         # otherwise the next pass can spend 4 of the protected 120 units first.
@@ -353,7 +353,8 @@ class AutocloseWorker:
         peak = recurring + max((weight - (25 if rule.get('history_anchor') else 44)
                                 for rule, weight in zip(waiting, weights)), default=0)
         self.requests.schedule_trading_check(peak, delay,
-                                             interval=self.access.poll_interval, recurring=recurring)
+                                             interval=self.access.poll_interval if interval is None else interval,
+                                             recurring=recurring)
 
     def reconcile_terminal_rules(self):
         # A failed rule can still have an in-flight request. Keep its account
@@ -500,13 +501,19 @@ class AutocloseWorker:
         else:
             self.store.save(rule)
 
-    def run(self, heartbeat):
+    def run(self, heartbeat, *, between_cycles=None):
         self.requests.set_heartbeat(heartbeat)
         try:
             while not self.stop.is_set():
                 heartbeat()
                 self.cycle()
-                self.stop.wait(self.access.poll_interval)
+                if between_cycles is None:
+                    self.stop.wait(self.access.poll_interval)
+                else:
+                    # The same thread now performs ordinary monitoring. Keep
+                    # pending demand and forecasts, but never lend it trading rights.
+                    self.requests.set_trading_priority(False, release=False)
+                    between_cycles(heartbeat)
         except Exception:
             try:
                 for rule in self.store.active():

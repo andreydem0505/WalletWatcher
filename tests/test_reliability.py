@@ -573,8 +573,18 @@ class SupervisionTests(unittest.TestCase):
                 'count = int(p.read_text()) + 1 if p.exists() else 1\n'
                 'p.write_text(str(count))\n'
                 'if count == 1: time.sleep(60)\n')
-            result = supervise([sys.executable, str(script)], threading.Event(), root / 'heartbeat',
-                               watchdog_timeout=0.3, initial_delay=0.01)
+            # Interpreter startup/exit can exceed 0.3s on a loaded Docker host.
+            # Still require a real watchdog kill and exactly one successful replacement.
+            stop = threading.Event()
+            deadline = threading.Timer(10, stop.set)
+            deadline.start()
+            try:
+                result = supervise([sys.executable, str(script)], stop, root / 'heartbeat',
+                                   watchdog_timeout=2, initial_delay=0.01)
+            finally:
+                deadline.cancel()
+                deadline.join()
+            self.assertFalse(stop.is_set(), 'Watchdog recovery exceeded the test deadline')
             self.assertEqual(result, 0)
             self.assertEqual(counter.read_text(), '2')
 

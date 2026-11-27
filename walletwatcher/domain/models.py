@@ -73,6 +73,7 @@ class Account:
     last_updated: Optional[float] = None
     failures: int = 0
     next_poll: float = 0
+    last_poll: Optional[float] = None
 
     def update(self, last_trade: Trade, new_positions: list[Position]) -> None:
         action = TradeAction(last_trade.ticker, last_trade.action)

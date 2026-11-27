@@ -1,4 +1,5 @@
 """Command replies through the persistent Telegram outbox."""
+from uuid import uuid4
 
 
 class Replies:
@@ -12,4 +13,11 @@ class Replies:
 
     def broadcast(self, text):
         for chat in self.settings.config.recipients:
-            self.reply(chat, text)
+            for start in range(0, len(text), 1500):
+                self.outbox.enqueue(chat, text[start:start + 1500], key='broadcast:' + uuid4().hex)
+
+    def allows_delivery(self, chat, key):
+        config = self.settings.config
+        if key.startswith(('wallet:', 'broadcast:')):
+            return chat in config.recipients
+        return chat in config.chat_ids

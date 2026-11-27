@@ -2,6 +2,7 @@
 from collections import deque
 from email.utils import parsedate_to_datetime
 import math
+import logging
 import threading
 import time
 
@@ -9,6 +10,7 @@ from walletwatcher.hyperliquid.errors import DataFetchError
 
 WINDOW_SECONDS = 60
 FILL_REQUESTS = frozenset(('userFills', 'userFillsByTime'))
+logger = logging.getLogger(__name__)
 REQUEST_WEIGHTS = {
     'clearinghouseState': 2,
     'spotClearinghouseState': 2,
@@ -40,7 +42,7 @@ class RequestBudget:
     corrected while concurrent HTTP requests share the same rolling window.
     """
 
-    def __init__(self, limit=1000, clock=time.monotonic):
+    def __init__(self, limit=1000, clock=time.monotonic, *, store=None, wall_clock=time.time):
         self.limit = limit
         self.clock = clock
         self.lock = threading.Lock()
@@ -50,6 +52,48 @@ class RequestBudget:
         self.scheduled_checks = {}
         self.closing_rules = set()
         self.blocked_until = 0.0
+        self.store, self.wall_clock = store, wall_clock
+        if store is not None:
+            self._restore()
+
+    def _restore(self):
+        """Translate persisted wall-clock ages to this process's monotonic clock."""
+        now = self.clock()
+        try:
+            state = self.store.load()
+            if state is None:
+                # On upgrade or a missing journal, prior traffic is unknown.
+                self.calls = deque([[now, self.limit, False]])
+                return
+            if state['version'] != 1:
+                raise ValueError('Unsupported budget state')
+            saved_at, blocked_until = float(state['saved_at']), float(state['blocked_until'])
+            if not math.isfinite(saved_at) or not math.isfinite(blocked_until):
+                raise ValueError('Invalid budget timestamp')
+            elapsed = max(0, self.wall_clock() - saved_at)
+            restored = []
+            for stamp, weight in state['calls']:
+                stamp = float(stamp)
+                if not math.isfinite(stamp) or stamp > saved_at or type(weight) is not int or weight <= 0:
+                    raise ValueError('Invalid budget reservation')
+                age = saved_at - stamp + elapsed
+                if age < WINDOW_SECONDS:
+                    restored.append([now - age, weight, False])
+            self.calls = deque(sorted(restored))
+            self.blocked_until = now + max(0, blocked_until - saved_at - elapsed)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            # An unreadable journal cannot justify a fresh full minute of traffic.
+            self.calls = deque([[now, self.limit, False]])
+            logger.warning('Invalid API budget journal; waiting one full budget window')
+
+    def _persist(self):
+        if self.store is None:
+            return
+        now, wall_now = self.clock(), self.wall_clock()
+        self.store.save(dict(version=1, saved_at=wall_now,
+                             calls=[[wall_now - max(0, now - stamp), weight]
+                                    for stamp, weight, _ in self.calls if stamp > now - WINDOW_SECONDS],
+                             blocked_until=wall_now + max(0, self.blocked_until - now)))
 
     def set_close_priority(self, rule_id, enabled):
         with self.lock:
@@ -62,12 +106,30 @@ class RequestBudget:
         with self.lock:
             self.closing_rules = set(rule_ids)
 
-    def set_trading_priority(self, enabled):
+    def set_trading_priority(self, enabled, *, release=True):
         self.worker.trading = bool(enabled)
-        if not enabled:
+        if not enabled and release:
             with self.lock:
                 self.trading_waiters.pop(threading.current_thread(), None)
                 self.scheduled_checks.pop(threading.current_thread(), None)
+
+    def polling_interval(self, minimum, ordinary_weight, *, ordinary_peak=0):
+        """Pace a shared polling round while retaining fill-reservation headroom.
+
+        The forecast is advisory: reserve() still admits every actual request,
+        including portfolio traffic and unexpectedly large history responses.
+        """
+        with self.lock:
+            if self.closing_rules:
+                return minimum  # Reconciliation must not wait for an ordinary sweep.
+            scheduled = self.scheduled_checks.get(threading.current_thread())
+            _, peak, _, recurring = scheduled or (0, 0, 0, 0)
+            # Ordinary alerts also need a fill page. Keep room to reserve its
+            # maximum weight, and pace for at least one nonempty page per round.
+            if scheduled and ordinary_peak:
+                ordinary_weight += 21
+            capacity = max(1, self.limit - (peak - recurring) - ordinary_peak)
+            return max(minimum, WINDOW_SECONDS * (recurring + ordinary_weight) / capacity)
 
     def begin_trading_cycle(self):
         self.worker.cycle_calls = []
@@ -153,6 +215,11 @@ class RequestBudget:
         self.calls.append(reservation)
         if priority and hasattr(self.worker, 'cycle_calls'):
             self.worker.cycle_calls.append(reservation)
+        try:
+            self._persist()  # Commit the maximum reservation before HTTP starts.
+        except Exception as error:
+            raise DataFetchError('API budget journal could not be saved', operation=operation,
+                                 reason='budget_storage', retry_after=1, submitted=False) from error
         return reservation
 
     def _protect_scheduled_checks(self, operation, now, weight):
@@ -194,12 +261,24 @@ class RequestBudget:
     def record_response(self, reservation, operation, data):
         if operation in FILL_REQUESTS and isinstance(data, list):
             with self.lock:
+                previous = reservation[1]
                 reservation[1] = 20 + math.ceil(len(data) / 20)
+                try:
+                    self._persist()
+                except Exception:
+                    # The previously committed maximum remains safe after restart.
+                    reservation[1] = max(previous, reservation[1])
+                    logger.warning('Could not persist API response weight; keeping the full reservation')
 
     def defer(self, delay):
         """Only the exchange's actual HTTP 429 establishes a global cooldown."""
         with self.lock:
             self.blocked_until = max(self.blocked_until, self.clock() + delay)
+            try:
+                self._persist()
+            except Exception as error:
+                raise DataFetchError('API cooldown journal could not be saved',
+                                     reason='budget_storage', retry_after=delay) from error
 
     def cooldown_remaining(self):
         with self.lock:

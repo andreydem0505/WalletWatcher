@@ -37,7 +37,7 @@ class Config:
     chat_ids: tuple[int, ...]
     admin_id: int
     mode: str
-    poll_interval: float = 5
+    poll_interval: float = 1
     edit_interval: float = 15
     chat_interval: float = 3.1
     global_interval: float = 0.1
@@ -70,7 +70,7 @@ class Config:
         if not directory.is_absolute():
             raise ConfigError('WALLETWATCHER_DATA_DIR must be an absolute path')
         return cls(token, ids, admin, mode,
-                   interval('POLL_INTERVAL', 5, 1), interval('EDIT_INTERVAL', 15, 5),
+                   interval('POLL_INTERVAL', 1, 1), interval('EDIT_INTERVAL', 15, 5),
                    interval('CHAT_INTERVAL', 3.1, 3.1), interval('GLOBAL_INTERVAL', 0.1, 0.05),
                    interval('WATCHDOG_TIMEOUT', 180, 60),
                    wallets_file=directory / 'wallets.txt',
