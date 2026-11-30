@@ -1,6 +1,7 @@
 """Mass source closure with real gateway parsing/signing and simulated HTTP only."""
 from decimal import Decimal
 from unittest.mock import Mock
+import json
 from hyperliquid.utils.signing import float_to_wire, recover_agent_or_user_from_l1_action
 
 from support import ApplicationFixture, WALLET, OTHER
@@ -156,3 +157,84 @@ class MassCloseTests(ApplicationFixture):
         self.assertEqual(self.own['HYPE'], 4)
         self.assertNotIn('HYPE', [value[1] for value in self.sent.values()])
         self.assertEqual(len(self.sent), 13)
+
+
+class RetryCapacityTests(ApplicationFixture):
+    def setUp(self):
+        super().setUp()
+        self.app.accounts[WALLET] = Account()
+        self.app.credentials.save(1, OTHER, KEY)
+        self.store = self.app.autoclose_store
+        self.exchange = Exchange(self.clock)
+        self.worker = AutocloseWorker(self.store, self.exchange, credentials=self.app.credentials,
+                                     access=self.app.autoclose_access, requests=self.client,
+                                     stop=self.app.stop, clock=self.clock)
+        self.store.create(1, WALLET, 'BTC', self.app.credentials.version(1))
+        self.worker.cycle()
+
+    def check_retry_capacity(self, *, reject):
+        self.exchange.fraction = Decimal('.5')
+        self.exchange.reject = reject
+        self.exchange.source = Decimal(0)
+        self.worker.cycle()
+        self.clock.advance(3)
+        rule = self.store.active()[0]
+        rule['history_anchor'] = dict(time=rule['checkpoint'], coin='BTC', tid='1')
+        self.store.save(rule)
+        client = HyperliquidClient(Mock(), clock=self.clock)
+        self.addCleanup(client.close)
+        self.worker.requests = client
+        for _ in range(40):
+            client.budget.reserve('meta')
+        for name, operation in (('position', 'clearinghouseState'), ('fills', 'userFillsByTime'),
+                                ('status', 'orderStatus'), ('send', 'exchange')):
+            original = getattr(self.exchange, name)
+            def wrapped(*args, original=original, operation=operation, **kwargs):
+                reservation = client.budget.reserve(operation)
+                result = original(*args, **kwargs)
+                client.budget.record_response(reservation, operation, result)
+                self.assertLessEqual(client.request_status()['used'], 1000)
+                return result
+            setattr(self.exchange, name, wrapped)
+        authority = self.exchange.authority
+        def checked_authority(*args):
+            client.budget.reserve('userRole')
+            client.budget.reserve('userRole')
+            return authority(*args)
+        self.exchange.authority = Mock(side_effect=checked_authority)
+        with self.assertLogs('walletwatcher.trading.worker', level='WARNING'):
+            self.worker.cycle()
+        rule = self.store.active()[0]
+        self.assertEqual(rule['last_check_error']['stage'], 'waiting for complete close-check capacity')
+        self.assertNotIn('pending', rule)
+        self.assertEqual(rule['attempts'], 1)
+        self.assertEqual(rule['filled'], '0' if reject else '5.0')
+        self.exchange.authority.assert_not_called()
+        self.assertEqual(len(self.exchange.orders), 1)
+        self.assertGreater(rule['check_retry_at'], self.clock())
+        # Waiting does not start another validation, even after worker restart.
+        self.worker = AutocloseWorker(self.store, self.exchange, credentials=self.app.credentials,
+                                     access=self.app.autoclose_access, requests=client,
+                                     stop=self.app.stop, clock=self.clock)
+        self.clock.advance(1)
+        self.worker.cycle()
+        self.exchange.authority.assert_not_called()
+        self.clock.advance(rule['check_retry_at'] - self.clock())
+        self.exchange.reject = False
+        self.exchange.fraction = Decimal(1)
+        self.worker.cycle()
+        self.assertEqual(len(self.exchange.orders), 2)
+        self.assertEqual(self.exchange.orders[0]['order']['p'], self.exchange.orders[1]['order']['p'])
+        self.assertEqual(self.exchange.orders[1]['order']['s'], '10' if reject else '5')
+        self.clock.advance(3)
+        self.worker.cycle()
+        self.assertFalse(self.store.active())
+        rule = json.loads(self.queue.db.execute('SELECT data FROM autoclose_rules').fetchone()[0])
+        self.assertEqual(rule['state'], 'done')
+        self.assertEqual(Decimal(rule['filled']), 10)
+
+    def test_partial_fill_waits_before_permissions_then_closes_remainder(self):
+        self.check_retry_capacity(reject=False)
+
+    def test_rejected_ioc_waits_before_permissions_then_retries(self):
+        self.check_retry_capacity(reject=True)

@@ -23,6 +23,24 @@ def rejection_reason(response):
     return 'unclassified exchange refusal'
 
 
+def ioc_rejection_reason(response):
+    """Map per-order errors to fixed diagnostics; never echo exchange strings."""
+    text = response.lower() if isinstance(response, str) else ''
+    reasons = (
+        ('could not immediately match', 'no immediate match within the fixed price limit'),
+        ('no liquidity available', 'no liquidity available for the market order'),
+        ('tick size', 'price does not match the market tick size'),
+        ('minimum value', 'order value is below the market minimum'),
+        ('insufficient margin', 'insufficient margin to place the order'),
+        ('reduce only', 'the reduce-only order would increase the position'),
+        ('open interest', 'an exchange open-interest restriction was reached'),
+        ('too far from oracle', 'order price is too far from the oracle price'),
+        ('margin tier limit', 'a position or margin-tier limit was reached'),
+    )
+    reason = next((safe for marker, safe in reasons if marker in text), 'unclassified per-order refusal')
+    return f'IOC order was rejected: {reason}.'
+
+
 class TradingAPI:
     def __init__(self, client):
         self.client = client
@@ -165,6 +183,11 @@ class TradingAPI:
         result = self.client._perform_request(body, self.session, exchange=True)
         if result.get('status') == 'err':
             return dict(status='err', rejection_reason=rejection_reason(result.get('response')))
+        if result.get('status') == 'ok':
+            for status in result.get('response', {}).get('data', {}).get('statuses', []):
+                if isinstance(status, dict) and 'error' in status:
+                    reason = ioc_rejection_reason(status['error'])
+                    status.update(error=reason, rejection_reason=reason)
         return result
 
     def status(self, address, cloid):

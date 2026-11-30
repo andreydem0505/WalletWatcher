@@ -231,16 +231,26 @@ class AutocloseWorker:
             return
         if self.clock() < max(rule.get('last_send', 0) + MIN_RETRY_INTERVAL, rule.get('next_attempt_at', 0)):
             return
+        # Reconciliation may have consumed the only admitted capacity. Admit
+        # validation/submission and its confirmation before spending on roles.
+        rule['check_stage'] = 'waiting for complete close-check capacity'
+        self.requests.require_trading_capacity(self.close_submit_weight(rule))
         self.submit_close(rule, market, current)
 
-    @staticmethod
-    def close_check_weight(rule, *, pending=False):
+    @classmethod
+    def close_check_weight(cls, rule, *, pending=False):
         history = REQUEST_WEIGHTS['userFillsByTime'] + (0 if rule.get('history_anchor') else REQUEST_WEIGHTS['userFills'])
         if pending:
             return 2 + history + REQUEST_WEIGHTS['orderStatus']
-        # Validation and IOC, plus the next position/history/status reconciliation.
-        return (4 + 2 * history + 2 * REQUEST_WEIGHTS['userRole'] + 2 + 2 + REQUEST_WEIGHTS['exchange']
-                + 2 + history + REQUEST_WEIGHTS['orderStatus'])
+        return 4 + history + cls.close_submit_weight(rule)
+
+    @staticmethod
+    def close_submit_weight(rule):
+        history = REQUEST_WEIGHTS['userFillsByTime'] + (0 if rule.get('history_anchor') else REQUEST_WEIGHTS['userFills'])
+        # Permissions, quote, fresh position/history, IOC, next reconciliation.
+        return (2 * REQUEST_WEIGHTS['userRole'] + REQUEST_WEIGHTS['allMids']
+                + 2 * REQUEST_WEIGHTS['clearinghouseState'] + 2 * history
+                + REQUEST_WEIGHTS['exchange'] + REQUEST_WEIGHTS['orderStatus'])
 
     def activate(self, rule):
         if 'activation_deadline' not in rule:
@@ -314,10 +324,11 @@ class AutocloseWorker:
             attempt['oid'] = status['filled']['oid']
         elif 'error' in status:
             attempt['rejected'] = True
-            # Do not relay untrusted exchange strings or credentials.
-            attempt['error'] = 'IOC order was rejected or could not match within the price limit.'
+            # The gateway supplies a fixed safe reason, never raw exchange text.
+            attempt['error'] = status.get('rejection_reason', 'IOC order was rejected; reason unavailable.')
         self.store.record(rule, attempt)
         if attempt.get('rejected'):
+            logger.warning('Autoclose rule %s attempt %s: %s', rule['id'], attempt['number'], attempt['error'])
             self.notify_attempt_issue(rule, attempt, 'rejected', attempt['error'] +
                 ' The position is not confirmed closed. A retry requires a fresh position check; '
                 'at most 3 attempts will be sent with the original 1% price limit.')

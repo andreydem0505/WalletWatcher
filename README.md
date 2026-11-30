@@ -425,6 +425,11 @@ their deadline; cancellation/access revocation still takes effect. On resuming,
 positions, source trigger and lifecycle history are checked again. Manual closure
 or reopening while waiting cannot cause a new position to inherit the rule.
 
+After reconciling a partial or rejected IOC, another submission requires a new
+capacity check for permissions, fresh position/history, submission and confirmation
+(369/609 weight with/without an anchor). Insufficient capacity waits before
+permission requests and before preparing another attempt, without using an attempt.
+
 The rule follows your original position. Its fill history is checked even when
 the net position size is unchanged. Manual closure, reversal, TP/SL or liquidation
 ends that lifecycle; a reopened position does not inherit the rule. Incomplete,
@@ -451,6 +456,12 @@ perpetual price precision. It is never widened. At most three submissions are
 made, at least two seconds apart, using the actual remaining size. An IOC may
 partially fill or fail to match; after the final attempt the bot reports the
 remainder. Existing TP/SL orders are not modified.
+
+Per-order IOC refusals report fixed safe reasons for no immediate match, unavailable
+liquidity, tick size, minimum value, margin, reduce-only, open-interest, oracle-price
+and position-limit restrictions. Unknown reasons are explicitly unclassified.
+Reasons are journaled, logged and delivered to the owner without raw exchange text;
+reconciliation and the three-attempt/1% limits still apply.
 
 Rules, boundary fill IDs, monotonic nonces, client order IDs and attempts are
 saved in SQLite before submission. After a restart or timeout the worker checks
