@@ -1,6 +1,7 @@
 """Mass source closure with real gateway parsing/signing and simulated HTTP only."""
 from decimal import Decimal
 from unittest.mock import Mock
+from hyperliquid.utils.signing import float_to_wire, recover_agent_or_user_from_l1_action
 
 from support import ApplicationFixture, WALLET, OTHER
 from test_autoclose import Exchange, KEY, SIGNER, fill
@@ -48,7 +49,7 @@ class MassCloseTests(ApplicationFixture):
         for coin in self.coins:
             self.store.create(1, WALLET, coin, self.app.credentials.version(1))
         self.worker.cycle()
-        self.own = dict.fromkeys(self.coins, Decimal(10))
+        self.own = dict.fromkeys(self.coins, Decimal('10.000'))
         self.history = [fill(start='0', side='B', stamp=int(self.clock() * 1000) - 1,
                              oid=100 + index, tid=100 + index, coin=coin)
                         for index, coin in enumerate(self.coins)]
@@ -71,6 +72,11 @@ class MassCloseTests(ApplicationFixture):
         kind = json.get('type')
         if url.endswith('/exchange'):
             order = json['action']['orders'][0]
+            for field in ('p', 's'):
+                self.assertEqual(order[field], float_to_wire(float(order[field])))
+            signer = recover_agent_or_user_from_l1_action(
+                json['action'], json['signature'], json['vaultAddress'], json['nonce'], json['expiresAfter'], True)
+            self.assertEqual(signer.lower(), SIGNER)
             self.assertTrue(order['r'])
             self.assertEqual(order['t'], {'limit': {'tif': 'Ioc'}})
             coin = self.coins[order['a']]

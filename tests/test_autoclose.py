@@ -245,8 +245,8 @@ class RuleTests(ApplicationFixture):
         self.assertEqual(len(self.exchange.orders), 3)
         self.assertEqual(self.state()['state'], 'failed')
         self.assertEqual(self.state()['filled'], '8.750')
-        self.assertEqual({o['order']['p'] for o in self.exchange.orders}, {'99.000'})
-        self.assertEqual([o['order']['s'] for o in self.exchange.orders], ['10', '5.0', '2.50'])
+        self.assertEqual({o['order']['p'] for o in self.exchange.orders}, {'99'})
+        self.assertEqual([o['order']['s'] for o in self.exchange.orders], ['10', '5', '2.5'])
         self.assertEqual(len({o['cloid'] for o in self.exchange.orders}), 3)
         self.assertIn('Remaining position: 1.250', self.jobs()[-1]['text'])
 

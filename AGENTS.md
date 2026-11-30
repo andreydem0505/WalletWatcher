@@ -299,6 +299,11 @@ TP выводится с `🟢`, SL — с `🔴`, только при нали�
   агрессивный **IOC с `reduceOnly=true`**, правильной стороной, размером и
   точностью инструмента. Предел 1% фиксируется по свежей котировке перед первой
   попыткой, округляется внутрь допустимой границы и не расширяется при повторах.
+  Подписываемые `p`/`s` — десятичные строки без незначащих нулей и экспоненты,
+  как wire-формат SDK, с расчётами через Decimal. Проверяй подпись также после
+  нормализации чисел; recover на исходном payload не обнаруживает эту ошибку.
+  Внешний `status=err` классифицируется адаптером в безопасную фиксированную
+  причину, сохраняемую в попытке и сообщаемую владельцу; сырой ответ не выводится.
 - Максимум три отправки, минимум две секунды между ними. Перед каждой проверяй
   актуальный остаток. `cloid`, nonce, ордер и expiry сохраняются **до HTTP**.
   Срок запроса — 15 секунд, дополнительная сверка — 5 секунд после expiry.
@@ -452,7 +457,7 @@ python3.12 -m venv /tmp/walletwatcher-tests
   `test_wallet_portfolio.py`, `test_websocket_snapshot.py`.
 - Торговля: `test_autoclose.py`, `test_autoclose_activation.py`,
   `test_autoclose_budget.py`, `test_autoclose_budget_notices.py`, `test_scheduled_budget.py`,
-  **`test_close_priority.py`**, `test_mass_autoclose.py`.
+  **`test_close_priority.py`**, `test_mass_autoclose.py`, `test_order_wire.py`.
 - Очередь, хранение, конкурентность, восстановление и запуск: `test_delivery.py`,
   `test_reliability.py`, `test_validation.py`, `test_lifecycle.py`, `test_container.py`.
 

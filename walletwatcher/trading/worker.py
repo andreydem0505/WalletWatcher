@@ -299,11 +299,12 @@ class AutocloseWorker:
         finally:
             self.api.begin_cycle()  # Other rules must observe post-order positions.
         if result.get('status') != 'ok':
-            attempt.update(rejected=True, resolved=True)
+            reason = result.get('rejection_reason', 'unclassified exchange refusal')
+            attempt.update(rejected=True, resolved=True, error=reason)
             rule.pop('pending')
             self.store.record(rule, attempt)
-            raise TradingError('Exchange rejected the order; check API wallet permissions and account limits. '
-                               'No further orders will be sent.')
+            logger.warning('Autoclose rule %s: exchange rejected the order: %s', rule['id'], reason)
+            raise TradingError(f'Exchange rejected the order: {reason}. No further orders will be sent.')
         statuses = result['response']['data']['statuses']
         if len(statuses) != 1:
             raise TradingError('Unexpected order response. Check your account before arming a new rule.')

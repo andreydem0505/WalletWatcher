@@ -9,6 +9,20 @@ from walletwatcher.trading.policy import (
 )
 
 
+def rejection_reason(response):
+    """Classify an outer exchange refusal without relaying its untrusted text."""
+    text = response.lower() if isinstance(response, str) else ''
+    if 'user or api wallet' in text or 'signature' in text or 'must deposit' in text:
+        return 'signer or signature was not accepted; verify the API wallet and signed number format'
+    if 'nonce' in text:
+        return 'nonce was not accepted; check server clock and other clients using this API wallet'
+    if 'expired' in text or 'expiresafter' in text:
+        return 'the signed request expired; check server clock and request latency'
+    if 'rate limit' in text or 'too many' in text:
+        return 'exchange request or account action limit was reached'
+    return 'unclassified exchange refusal'
+
+
 class TradingAPI:
     def __init__(self, client):
         self.client = client
@@ -148,7 +162,10 @@ class TradingAPI:
         body = dict(action=action, nonce=attempt['nonce'], signature=signature,
                     vaultAddress=vault, expiresAfter=attempt['expires'])
         # No SDK HTTP client, implicit retry, or signed-payload debug logging.
-        return self.client._perform_request(body, self.session, exchange=True)
+        result = self.client._perform_request(body, self.session, exchange=True)
+        if result.get('status') == 'err':
+            return dict(status='err', rejection_reason=rejection_reason(result.get('response')))
+        return result
 
     def status(self, address, cloid):
         return self.request({'type': 'orderStatus', 'user': address, 'oid': cloid})

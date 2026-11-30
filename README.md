@@ -440,7 +440,12 @@ poll. The exchange cannot atomically bind an order to one opening:
 manual close/reopen racing with final validation and order submission remains an
 API limitation. Avoid simultaneous manual trading during execution.
 
-Market close uses a signed `reduceOnly` IOC limit order. The price limit is fixed
+Market close uses a signed `reduceOnly` IOC limit order,
+using canonical decimal strings for signed price/size (no insignificant trailing
+zeroes or exponent notation), matching the SDK wire format. Outer exchange
+refusals report a fixed safe category (signer/signature, nonce, expiry, action
+limit, or unclassified) in the attempt journal, log and owner notification;
+the raw response is not relayed. The price limit is fixed
 at 1% from the fresh midpoint before the first attempt, rounded inward to valid
 perpetual price precision. It is never widened. At most three submissions are
 made, at least two seconds apart, using the actual remaining size. An IOC may

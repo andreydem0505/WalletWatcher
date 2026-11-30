@@ -26,6 +26,12 @@ def decimal(value):
     return result
 
 
+def wire_decimal(value):
+    """Canonical signed wire number, without floats or insignificant zeroes."""
+    text = format(decimal(value), 'f')
+    return text.rstrip('0').rstrip('.') if '.' in text else text
+
+
 def ticker_name(value):
     if not re.fullmatch(r'(?:[a-zA-Z][a-zA-Z0-9_-]{0,31}:)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', value):
         raise TradingError('Invalid perpetual ticker. Use BTC or a full HIP-3 ticker such as xyz:EWZ.')
@@ -64,7 +70,7 @@ class Market:
         amount = abs(size)
         if amount == 0 or amount != amount.quantize(Decimal(1).scaleb(-self.decimals)):
             raise TradingError('Position size does not match the market precision.')
-        return dict(a=self.asset, b=size < 0, p=price, s=format(amount, 'f'),
+        return dict(a=self.asset, b=size < 0, p=wire_decimal(price), s=wire_decimal(amount),
                     r=True, t={'limit': {'tif': 'Ioc'}})
 
 
