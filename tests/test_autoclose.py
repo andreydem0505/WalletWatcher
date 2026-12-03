@@ -15,7 +15,7 @@ from walletwatcher.domain.models import Account
 from walletwatcher.hyperliquid.client import DataFetchError, HyperliquidClient
 from walletwatcher.storage.autoclose import AutocloseStore
 from walletwatcher.storage.credentials import Credentials
-from walletwatcher.trading.api import Market, TradingAPI, TradingError, decimal, replay, ticker_name, triggered
+from walletwatcher.trading.api import Market, TradingAPI, TradingError, decimal, replay, ticker_name, triggered, checkpoint
 from walletwatcher.trading.worker import AutocloseWorker
 
 KEY = '0x' + '0' * 63 + '1'  # Public secp256k1 test vector, never a funded wallet.
@@ -82,7 +82,19 @@ class Exchange:
             'oid': self.orders.index(order) + 1, 'coin': self.market_value.coin, 'cloid': cloid}}}
 
 
+def restore_legacy_baseline(store, exchange, clock):
+    """Seed a pre-upgrade armed journal to keep its lifecycle regressions covered."""
+    for rule in store.active():
+        if rule.get('target_at_trigger') and 'original_size' not in rule:
+            own, stamp = exchange.position(OTHER, Market(**rule['market']))
+            rule.pop('target_at_trigger')
+            rule['original_size'] = str(own)
+            checkpoint(rule, own, stamp, exchange.fills(OTHER, stamp, stamp))
+            store.save(rule)
+
+
 class RuleTests(ApplicationFixture):
+    """Lifecycle and recovery of rules armed before target-at-trigger support."""
     def setUp(self):
         super().setUp()
         self.app.accounts[WALLET] = Account()
@@ -103,6 +115,7 @@ class RuleTests(ApplicationFixture):
         self.clock.advance(.01)
         self.command(f'/autoclose {WALLET} {ticker}')
         self.worker.cycle()
+        restore_legacy_baseline(self.store, self.exchange, self.clock)
         rules = self.store.active()
         self.assertEqual(len(rules), 1)
         self.assertEqual(rules[0]['state'], 'armed')
@@ -356,14 +369,12 @@ class RuleTests(ApplicationFixture):
         self.command(f'/autoclose {WALLET} BTC', user=99)
         self.assertEqual(len(self.jobs()), count)
 
-    def test_no_source_or_own_position_errors(self):
-        for owner in ('source', 'own'):
-            setattr(self.exchange, owner, Decimal(0))
-            self.command(f'/autoclose {WALLET} BTC')
-            self.worker.cycle()
-            self.assertEqual(self.state()['state'], 'failed')
-            self.assertIn('no open position', self.jobs()[-1]['text'])
-            setattr(self.exchange, owner, Decimal(100))
+    def test_no_source_position_error(self):
+        self.exchange.source = Decimal(0)
+        self.command(f'/autoclose {WALLET} BTC')
+        self.worker.cycle()
+        self.assertEqual(self.state()['state'], 'failed')
+        self.assertIn('no open position', self.jobs()[-1]['text'])
 
     def test_queued_request_recovers_and_bot_namespace_isolated(self):
         self.command(f'/autoclose {WALLET} BTC')
@@ -619,20 +630,25 @@ class RuleTests(ApplicationFixture):
         self.assertEqual(self.store.active()[0]['own_size'], '11')
         self.assertEqual(self.store.active()[0]['boundary'], boundary)
 
-    def test_activation_boundary_records_opening_fill_and_rejects_inconsistent_snapshot(self):
+    def test_trigger_boundary_records_opening_fill_and_rejects_inconsistent_snapshot(self):
         self.exchange.own = Decimal(0)
         self.exchange.trade(10, 'B')
         self.command(f'/autoclose {WALLET} BTC')
         self.worker.cycle()
+        self.exchange.source = Decimal(0)
+        with patch.object(self.worker, 'submit_close'):
+            self.worker.cycle()
         self.assertEqual(self.store.active()[0]['boundary'], ['1'])
-        self.worker.cycle()
         self.assertTrue(self.store.active())
         self.store.cancel(1)
         self.worker.cycle()
         self.exchange.own = Decimal(11)  # snapshot contradicts last boundary fill
+        self.exchange.source = Decimal(100)
         self.command(f'/autoclose {WALLET} BTC')
         self.worker.cycle()
-        self.assertIn('changed during activation', self.jobs()[-1]['text'])
+        self.exchange.source = Decimal(0)
+        self.worker.cycle()
+        self.assertIn('changed during trigger validation', self.jobs()[-1]['text'])
         self.assertFalse(self.store.active())
 
     def test_registration_api_error_is_reported(self):

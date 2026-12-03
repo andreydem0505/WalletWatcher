@@ -162,8 +162,8 @@ class ExchangeTests(ApplicationFixture):
         started = self.clock()
         self.run_for(180)
         self.assertGreater(sum(event[0] == 'monitor' for event in self.events), 10)
-        self.assertTrue(all(rule['checkpoint'] > (started + 120) * 1000
-                            for rule in self.worker.store.active()))
+        self.assertTrue(all('original_size' not in rule for rule in self.worker.store.active()))
+        self.assertTrue(any(event[0] == 'trading' and event[1] > started + 120 for event in self.events))
         self.assertFalse(self.api.orders)
 
     def test_slow_wallet_yields_to_trading_before_the_rest_of_the_sweep(self):

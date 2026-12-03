@@ -56,7 +56,6 @@ class MassCloseTests(ApplicationFixture):
                         for index, coin in enumerate(self.coins)]
         for index, rule in enumerate(self.store.active()):
             rule['market']['asset'] = index
-            rule['history_anchor'] = dict(time=self.history[0]['time'], coin=self.coins[0], tid='100')
             self.store.save(rule)
         self.sent = {}
         self.session = Mock()
@@ -86,10 +85,11 @@ class MassCloseTests(ApplicationFixture):
             oid = len(self.sent) + 1
             self.sent[order['c']] = (oid, coin)
             self.clock.advance(.001)
-            self.history.append(fill(stamp=int(self.clock() * 1000), oid=oid, tid=oid, coin=coin))
+            self.history.append(fill(start=str(self.own[coin]), size=order['s'],
+                                     stamp=int(self.clock() * 1000), oid=oid, tid=oid, coin=coin))
             self.own[coin] = Decimal(0)
             data = dict(status='ok', response=dict(data=dict(statuses=[
-                dict(filled=dict(oid=oid, totalSz='10', avgPx='100'))])))
+                dict(filled=dict(oid=oid, totalSz=order['s'], avgPx='100'))])))
         elif kind == 'clearinghouseState':
             sizes = dict.fromkeys(self.coins, 0) if json['user'] == WALLET else self.own
             data = dict(time=int(self.clock() * 1000), assetPositions=[
@@ -113,7 +113,7 @@ class MassCloseTests(ApplicationFixture):
 
     def drain(self):
         with self.assertLogs('walletwatcher.trading.worker', level='WARNING'):
-            for _ in range(500):
+            for _ in range(1000):  # Fresh rules bootstrap history only when triggered.
                 if not self.store.active():
                     return
                 self.worker.cycle()
@@ -144,7 +144,7 @@ class MassCloseTests(ApplicationFixture):
         self.drain()
         self.assertEqual(len(self.sent), 14)
 
-    def test_manual_close_and_reopen_while_waiting_is_not_inherited(self):
+    def test_position_reopened_before_trigger_selection_is_closed(self):
         for _ in range(40):
             self.http.budget.reserve('meta')
         with self.assertLogs('walletwatcher.trading.worker', level='WARNING'):
@@ -154,9 +154,9 @@ class MassCloseTests(ApplicationFixture):
                                  oid=1000, tid=1000, coin='HYPE'))
         self.own['HYPE'] = Decimal(4)
         self.drain()
-        self.assertEqual(self.own['HYPE'], 4)
-        self.assertNotIn('HYPE', [value[1] for value in self.sent.values()])
-        self.assertEqual(len(self.sent), 13)
+        self.assertEqual(self.own['HYPE'], 0)
+        self.assertIn('HYPE', [value[1] for value in self.sent.values()])
+        self.assertEqual(len(self.sent), 14)
 
 
 class RetryCapacityTests(ApplicationFixture):

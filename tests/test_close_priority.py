@@ -5,7 +5,7 @@ import threading
 from unittest.mock import Mock, patch
 
 from support import ApplicationFixture, WALLET, OTHER
-from test_autoclose import Exchange, KEY
+from test_autoclose import Exchange, KEY, restore_legacy_baseline
 from walletwatcher.domain.models import Account
 from walletwatcher.hyperliquid.client import HyperliquidClient
 from walletwatcher.hyperliquid.errors import DataFetchError
@@ -27,6 +27,7 @@ class ClosingTests(ApplicationFixture):
             stop=self.app.stop, clock=self.clock)
         self.rule = self.store.create(1, WALLET, 'BTC', self.app.credentials.version(1))
         self.worker.cycle()
+        restore_legacy_baseline(self.store, self.exchange, self.clock)
         self.session = Mock()
         self.session.post.return_value.status_code = 200
         self.session.post.return_value.json.return_value = {'assetPositions': []}

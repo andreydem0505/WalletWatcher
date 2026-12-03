@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import requests
 
 from support import ApplicationFixture, WALLET, OTHER
-from test_autoclose import Exchange, KEY, fill
+from test_autoclose import Exchange, KEY, fill, restore_legacy_baseline
 from walletwatcher.domain.models import Account
 from walletwatcher.hyperliquid.client import DataFetchError, HyperliquidClient
 from walletwatcher.trading.api import TradingAPI
@@ -329,10 +329,12 @@ class ArmedRuleTests(ApplicationFixture):
         self.rule = self.store.create(1, WALLET, 'xyz:SPCX', self.app.credentials.version(1))
         self.exchange.market_value = self.exchange.market('xyz:SPCX')
         self.worker.cycle()
+        restore_legacy_baseline(self.store, self.exchange, self.clock)
 
     def test_two_rules_sharing_positions_clear_pending_after_budget_recovery(self):
         self.store.create(1, WALLET, 'xyz:OTHER', self.app.credentials.version(1))
         self.worker.cycle()
+        restore_legacy_baseline(self.store, self.exchange, self.clock)
         session = Mock()
 
         def response(*args, **kwargs):

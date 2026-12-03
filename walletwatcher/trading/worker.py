@@ -79,33 +79,48 @@ class AutocloseWorker:
         market = self.api.market(rule['ticker'])
         rule['activation_stage'] = 'reading the tracked wallet position'
         source, _ = self.api.position(rule['wallet'], market, fresh=True)
-        rule['activation_stage'] = 'reading your trading account position'
-        own, stamp = self.api.position(credentials.address, market, fresh=True)
         if source == 0:
             raise TradingError('The tracked wallet has no open position in this ticker.')
-        if own == 0:
-            raise TradingError('Your trading account has no open position in this ticker.')
-        rule['activation_stage'] = 'checking your position fill history'
-        boundary = self.api.fills(credentials.address, stamp, stamp)
-        own_boundary = [f for f in boundary if f['coin'] == market.coin and int(f['time']) == stamp]
-        if own_boundary:
-            last = own_boundary[-1]
-            after = decimal(last['startPosition']) + decimal(last['sz']) * (1 if last['side'] == 'B' else -1)
-            if after != own:
-                raise TradingError('Your position changed during activation. Please retry /autoclose.')
         if self.clock() >= rule.get('activation_deadline', float('inf')):
             raise TradingError('Activation timed out; no rule was armed. Please retry /autoclose.')
         rule.update(address=credentials.address, signer=signer, vault=vault, market=asdict(market), ticker=market.coin,
-                    source_size=str(source), own_size=str(own), original_size=str(own),
-                    checkpoint=stamp, state='armed')
-        checkpoint(rule, own, stamp, boundary)
+                    source_size=str(source), target_at_trigger=True, state='armed')
         if not self.valid(rule) or self.store.cancelled(rule):
             self.finish(rule, 'cancelled', 'cancelled before activation; account or monitoring settings changed.')
             return
         self.store.notify(rule, f"Autoclose armed for {market.coin}.\nSource: {rule['wallet']}\n"
                           f"Account: {credentials.address}\nSource baseline: {abs(source)}. "
                           'Trigger: less than 10% remaining in the original direction. '
+                          'Closes your position open at the trigger; no position is required now. '
                           'One-shot market close, 1% price limit, up to 3 attempts.')
+
+    def select_trigger_position(self, rule, market):
+        """Bind a new rule to the position present when its source triggers."""
+        rule['check_stage'] = 'reading the tracked wallet position'
+        source, _ = self.api.position(rule['wallet'], market)
+        source_triggered = triggered(rule['source_size'], source)
+        self.set_close_priority(rule, source_triggered)
+        if not source_triggered:
+            return False
+        rule['check_stage'] = 'waiting for complete close-check capacity'
+        self.requests.require_trading_capacity(self.close_check_weight(rule))
+        rule['check_stage'] = 'reading your trading account position'
+        own, stamp = self.api.position(rule['address'], market, fresh=True)
+        if own == 0:
+            self.finish(rule, 'done', 'no open position at the trigger. No close order was submitted; rule finished.')
+            return False
+        rule['check_stage'] = 'checking your position fill history'
+        boundary = self.api.fills(rule['address'], stamp, stamp)
+        same_time = [f for f in boundary if f['coin'] == market.coin and int(f['time']) == stamp]
+        if same_time:
+            last = same_time[-1]
+            after = decimal(last['startPosition']) + decimal(last['sz']) * (1 if last['side'] == 'B' else -1)
+            if after != own:
+                raise TradingError('Your position changed during trigger validation. No order was submitted.')
+        rule['original_size'] = str(own)
+        checkpoint(rule, own, stamp, boundary)
+        self.store.save(rule)
+        return True
 
     @staticmethod
     def terminal_status(rule, status):
@@ -186,6 +201,9 @@ class AutocloseWorker:
             rule['check_stage'] = 'waiting for complete close-check capacity'
             self.requests.require_trading_capacity(self.close_check_weight(rule, pending='pending' in rule))
         market = Market(**rule['market'])
+        if rule.get('target_at_trigger') and 'original_size' not in rule:
+            if not self.select_trigger_position(rule, market):
+                return
         rule['check_stage'] = 'reading your trading account position'
         current, stamp = self.api.position(rule['address'], market)
         source_triggered = rule['state'] == 'closing'
@@ -372,16 +390,17 @@ class AutocloseWorker:
         # enough capacity for one complete pass, not just its largest request:
         # otherwise the next pass can spend 4 of the protected 120 units first.
         waiting = [rule for rule in rules if rule['state'] == 'armed' and not self.store.cancelled(rule)]
-        weights = [2 * REQUEST_WEIGHTS['clearinghouseState'] + REQUEST_WEIGHTS['userFillsByTime']
+        selecting = lambda rule: rule.get('target_at_trigger') and 'original_size' not in rule
+        weights = [2 if selecting(rule) else 2 * REQUEST_WEIGHTS['clearinghouseState'] + REQUEST_WEIGHTS['userFillsByTime']
                    + (0 if rule.get('history_anchor') else REQUEST_WEIGHTS['userFills'])
                    for rule in waiting]
         # Even a quiet cycle spends weight. Protect recurring checks throughout
         # the rolling window, using observed response weights when larger.
         # 25 = two snapshots (4) + a page retaining an anchor (21).
         # Without an anchor, two empty history responses cost at least 40 + 4.
-        recurring = sum(25 if rule.get('history_anchor') else 44 for rule in waiting)
-        peak = recurring + max((weight - (25 if rule.get('history_anchor') else 44)
-                                for rule, weight in zip(waiting, weights)), default=0)
+        recurring_weights = [2 if selecting(rule) else 25 if rule.get('history_anchor') else 44 for rule in waiting]
+        recurring = sum(recurring_weights)
+        peak = recurring + max((weight - base for weight, base in zip(weights, recurring_weights)), default=0)
         self.requests.schedule_trading_check(peak, delay,
                                              interval=self.access.poll_interval if interval is None else interval,
                                              recurring=recurring)

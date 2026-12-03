@@ -13,7 +13,7 @@ HELP_TEXT = (
     '/creds <address> <private_key> — save or replace your trading credentials.\n'
     '/my — balance, positions, prices, P&L, funding and TP/SL.\n'
     '/wallet <address> — the same portfolio for any address; no credentials needed.\n'
-    '/autoclose <wallet> <ticker> — one-shot market close of your position when '
+    '/autoclose <wallet> <ticker> — one-shot close of your position open when '
     'the source reduces its initial position by >90%. 1% price limit, up to 3 attempts.\n'
     '/cancelautoclose <wallet> <ticker> — cancel a rule; submitted orders may still execute.\n'
     '/autocloses — list your active rules.\n'

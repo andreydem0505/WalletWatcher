@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from support import ApplicationFixture, Clock, WALLET, OTHER
-from test_autoclose import Exchange, KEY
+from test_autoclose import Exchange, KEY, restore_legacy_baseline
 from walletwatcher.domain.models import Account
 from walletwatcher.hyperliquid.errors import DataFetchError
 from walletwatcher.hyperliquid.rate_limit import RequestBudget
@@ -155,6 +155,7 @@ class WaitingBudgetNoticeTests(ApplicationFixture):
             stop=self.app.stop, clock=self.clock)
         self.store.create(1, WALLET, 'BTC', self.app.credentials.version(1))
         self.worker.cycle()
+        restore_legacy_baseline(self.store, self.exchange, self.clock)
 
     def fail_history(self, reason='budget'):
         error = DataFetchError('safe test failure', reason=reason, operation='userFillsByTime')

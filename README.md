@@ -313,13 +313,14 @@ than a misleading partial portfolio.
 After saving `/creds`, send `/autoclose 0x... BTC` in your authorized private
 chat. The source address must already be tracked. Use the full ticker for
 HIP-3 perps, e.g. `xyz:EWZ`; this works independently of `PERP_DEXS`.
-The asynchronous activation confirms both open positions and the saved key's
-authority. Main accounts and subaccounts are supported; vault trading is rejected.
+The asynchronous activation confirms the source's open position and the saved
+key's authority. It does not read your position or fill history: you may register
+without an open position. Main accounts and subaccounts are supported; vault trading is rejected.
 Temporary network failures, HTTP 429/5xx and the shared request budget defer
 activation instead of immediately deleting the request. Validation makes at most
 three attempts, respecting the cooldown and a five-minute overall deadline. The bot
 reports that activation is pending; no rule is armed until validation succeeds.
-Retries repeat the fresh position checks, so the baseline belongs to successful
+Retries repeat the fresh source position check, so its baseline belongs to successful
 activation. Queued retries survive restarts and can be cancelled normally.
 HTTP 4xx other than 408/429 and invalid JSON fail immediately. Safe diagnostics
 identify the activation stage, request type and HTTP status or local budget;
@@ -365,9 +366,10 @@ While rules are waiting for their source trigger, monitoring and `/my` can use
 spare capacity in the shared 1000-unit rolling-minute request-weight budget.
 Before admitting ordinary traffic, the limiter forecasts scheduled autoclose
 checks until the proposed request expires from the rolling window. It protects
-a complete waiting-rule check (two position snapshots plus the maximum fill-page
+a source-only check for new rules (2 weight), or a complete lifecycle check for
+legacy/already selected rules (two position snapshots plus the maximum fill-page
 weight), including bootstrap history if no
-saved anchor exists. Weight expiring before that deadline remains available now.
+saved anchor exists). Weight expiring before that deadline remains available now.
 This avoids monitoring consuming the capacity needed for the next poll, without
 skipping position lifecycle checks. The forecast uses the effective polling
 interval selected by the shared scheduler. With a saved
@@ -430,7 +432,12 @@ capacity check for permissions, fresh position/history, submission and confirmat
 (369/609 weight with/without an anchor). Insufficient capacity waits before
 permission requests and before preparing another attempt, without using an attempt.
 
-The rule follows your original position. Its fill history is checked even when
+New rules select your position only after the source triggers, using a fresh
+position and a history boundary at that time. A position opened, closed or reopened
+before the trigger does not cancel the rule. If no position is open at selection,
+the one-shot rule finishes without sending an order or waiting for a future open.
+While waiting for the source, only its position is polled (2 weight per DEX snapshot).
+After selection, the rule follows that position. Its fill history is checked even when
 the net position size is unchanged. Manual closure, reversal, TP/SL or liquidation
 ends that lifecycle; a reopened position does not inherit the rule. Incomplete,
 truncated or inconsistent history stops the rule without placing a new order.
@@ -440,8 +447,11 @@ Subsequent polls request only fills from that anchor onward and require the
 saved fill to remain present, detecting retention gaps even if a close/reopen
 left position size unchanged. Identical history snapshots are shared within a
 cycle; validation immediately before submitting always bypasses that cache.
-Source positions, own positions and lifecycle history are still checked each
-poll. The exchange cannot atomically bind an order to one opening:
+After selection, source positions, own positions and lifecycle history are checked
+each poll. Existing armed rules from older versions retain their original lifecycle
+baseline; cancel and register again to use selection at the trigger. Pending orders
+retain reconciliation and never select a new target after restart.
+The exchange cannot atomically bind an order to one opening:
 manual close/reopen racing with final validation and order submission remains an
 API limitation. Avoid simultaneous manual trading during execution.
 

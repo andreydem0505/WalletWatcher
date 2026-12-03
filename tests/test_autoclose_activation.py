@@ -127,10 +127,10 @@ class ActivationRetryTests(ApplicationFixture):
         self.assertIn('HTTP 422', self.jobs()[-1]['text'])
         self.assertNotIn(KEY, self.jobs()[-1]['text'])
 
-    def test_fill_history_failure_repeats_complete_validation_before_baseline(self):
-        with patch.object(self.exchange, 'fills', side_effect=DataFetchError('timeout')):
+    def test_source_failure_repeats_complete_validation_before_baseline(self):
+        with patch.object(self.exchange, 'position', side_effect=DataFetchError('timeout')):
             self.worker.cycle()
-        self.assertIn('fill history', self.jobs()[-1]['text'])
+        self.assertIn('tracked wallet position', self.jobs()[-1]['text'])
         self.exchange.source = 200
         self.clock.advance(5)
         self.worker.cycle()
