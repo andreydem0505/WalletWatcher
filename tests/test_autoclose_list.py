@@ -25,6 +25,7 @@ class AutocloseListTests(ApplicationFixture):
         other_bot = AutocloseStore(self.queue, 'another-bot')
         other_bot.create(1, WALLET, 'SOL', 'test-version')
         self.app.config = replace(self.config, mode='TEST', admin_id=2)
+        self.client.reset_mock()  # Exclude local request-controller wiring during application setup.
         with patch.object(self.app.credentials, 'load') as decrypt, \
                 patch.object(self.app.credentials, 'version') as credentials:
             self.command()

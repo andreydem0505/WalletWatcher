@@ -343,6 +343,19 @@ TP выводится с `🟢`, SL — с `🔴`, только при нали�
 
 ## Лимиты, приоритет закрытия и ошибки
 
+- Сохранённые queued-регистрации имеют приоритет перед мониторингом, REST
+  портфелей и обычными проверками armed-правил; известное closing выше регистрации.
+  Общий лимитер получает set_activation_source(store.queued_ids) при сборке worker
+  и замене клиента. Источник читает только активные queued текущего bot_id без
+  cancelled из commit SQLite, поэтому приоритет действует до первого цикла,
+  в backoff и после перезапуска, освобождается при отмене/armed/ошибке/expiry.
+  До arm проверяется полный вес регистрации (142/162 для HIP-3) без списания;
+  каждый HTTP резервируется отдельно. Начатый HTTP завершается, последующие
+  уступают. Отложенная обычная проверка не создаёт ошибку правила. В /health
+  это штатный monitor_pause_reason=trading_capacity, без нового маркера ошибки.
+  Не вызывай лимитер под блокировкой журнала: лимитер читает источник queued
+  под своей блокировкой и может сохранять бюджет в ту же SQLite.
+
 - Общий внутренний бюджет — 1000 единиц веса на скользящие 60 секунд. Он общий
   для мониторинга, `/my` и торговли; отдельная HTTP-сессия не даёт отдельный бюджет.
 - Рабочий клиент сохраняет резервации в `request_budget` SQLite до HTTP, затем
@@ -476,6 +489,7 @@ python3.12 -m venv /tmp/walletwatcher-tests
   `test_autoclose_budget.py`, `test_autoclose_budget_notices.py`, `test_scheduled_budget.py`,
   **`test_close_priority.py`**, `test_mass_autoclose.py`, `test_order_wire.py`,
   `test_trigger_position.py`. Старые журналы покрыты restore_legacy_baseline в фикстурах.
+  Приоритет регистрации: `test_activation_priority.py`.
 - Очередь, хранение, конкурентность, восстановление и запуск: `test_delivery.py`,
   `test_reliability.py`, `test_validation.py`, `test_lifecycle.py`, `test_container.py`.
 

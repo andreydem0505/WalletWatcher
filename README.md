@@ -320,6 +320,13 @@ Temporary network failures, HTTP 429/5xx and the shared request budget defer
 activation instead of immediately deleting the request. Validation makes at most
 three attempts, respecting the cooldown and a five-minute overall deadline. The bot
 reports that activation is pending; no rule is armed until validation succeeds.
+Committed queued registrations take priority over monitoring and portfolio REST
+requests, including during retry backoff and after restart. Before validation,
+the limiter waits for a complete registration's capacity (142 weight, or 162 for
+HIP-3), so earlier permission reads cannot repeatedly consume partial headroom.
+Known position closing/reconciliation keeps higher priority. Cancellation,
+activation failure, expiry or successful activation releases registration priority.
+An already admitted HTTP request finishes; its follow-up requests must yield.
 Retries repeat the fresh source position check, so its baseline belongs to successful
 activation. Queued retries survive restarts and can be cancelled normally.
 HTTP 4xx other than 408/429 and invalid JSON fail immediately. Safe diagnostics

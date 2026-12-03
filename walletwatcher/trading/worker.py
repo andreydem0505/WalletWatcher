@@ -28,6 +28,7 @@ class AutocloseWorker:
         self.requests, self.stop = requests, stop
         self.clock = clock
         self.closing_rules = set()
+        self.requests.set_activation_source(self.store.queued_ids)
 
     def valid(self, rule):
         return (self.access.tracks_wallet(rule['wallet']) and self.access.allows_user(rule['user'])
@@ -280,6 +281,11 @@ class AutocloseWorker:
             return
         if self.clock() < rule.get('activation_retry_at', 0):
             return
+        rule['activation_stage'] = 'waiting for complete registration capacity'
+        # Two role reads, metadata (+ DEX lookup for HIP-3), source snapshot.
+        self.requests.require_trading_capacity(2 * REQUEST_WEIGHTS['userRole'] + 20
+                                               + REQUEST_WEIGHTS['clearinghouseState']
+                                               + (20 if ':' in rule['ticker'] else 0))
         self.arm(rule)
 
     def submit_close(self, rule, market, current):
@@ -372,11 +378,16 @@ class AutocloseWorker:
         self.api.begin_cycle()
         if not self.closing_rules:
             self.reconcile_terminal_rules()
-        for rule in sorted(self.store.active(), key=lambda item: item['id'] not in self.closing_rules):
+        activating = self.store.queued_ids()
+        for rule in sorted(self.store.active(), key=lambda item: (item['id'] not in self.closing_rules,
+                                                                  item['state'] != 'queued')):
             if self.stop.is_set():
                 break
             if self.closing_rules and rule['id'] not in self.closing_rules:
                 continue  # New registrations and idle checks yield to closing.
+            if activating and rule['state'] != 'queued' and rule['id'] not in self.closing_rules:
+                if self.valid(rule) and not self.store.cancelled(rule):
+                    continue  # Idle checks yield until registration finishes.
             self.process_rule(rule)
         active = self.store.active()
         self.requests.reserve_for_trading(bool(active))
@@ -455,6 +466,8 @@ class AutocloseWorker:
         try:
             checked = self.step(rule)
         except DataFetchError as error:
+            if error.reason == 'trading_capacity' and rule['state'] != 'queued':
+                return  # A registration committed during an idle HTTP check; yield quietly.
             if rule['state'] == 'queued':
                 self.activation_failed(rule, error)
             elif not error.retryable and 'pending' not in rule:

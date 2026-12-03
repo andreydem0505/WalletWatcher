@@ -51,6 +51,7 @@ class RequestBudget:
         self.trading_waiters = {}
         self.scheduled_checks = {}
         self.closing_rules = set()
+        self.activation_source = lambda: ()
         self.blocked_until = 0.0
         self.store, self.wall_clock = store, wall_clock
         if store is not None:
@@ -102,6 +103,11 @@ class RequestBudget:
             else:
                 self.closing_rules.discard(rule_id)
 
+    def set_activation_source(self, source):
+        """Bind committed queued registrations, without caching a stale flag."""
+        with self.lock:
+            self.activation_source = source
+
     def sync_close_priorities(self, rule_ids):
         with self.lock:
             self.closing_rules = set(rule_ids)
@@ -120,7 +126,7 @@ class RequestBudget:
         including portfolio traffic and unexpectedly large history responses.
         """
         with self.lock:
-            if self.closing_rules:
+            if self.closing_rules or self.activation_source():
                 return minimum  # Reconciliation must not wait for an ordinary sweep.
             scheduled = self.scheduled_checks.get(threading.current_thread())
             _, peak, _, recurring = scheduled or (0, 0, 0, 0)
@@ -197,6 +203,12 @@ class RequestBudget:
                 raise DataFetchError('Automatic position closing has priority; ordinary requests are paused',
                                      operation=operation, reason='trading_priority',
                                      retry_after=1, submitted=False)
+            queued = self.activation_source()
+            if queued and not self.closing_rules and (
+                    not getattr(self.worker, 'trading', False)
+                    or getattr(self.worker, 'trading_rule', None) not in queued):
+                raise DataFetchError('Autoclose registration has priority; ordinary requests are paused',
+                                     operation=operation, reason='trading_capacity', retry_after=1, submitted=False)
             if self.clock() < self.blocked_until:
                 raise DataFetchError('Hyperliquid rate-limit cooldown is active',
                                      operation=operation, reason='rate_limit',
@@ -328,6 +340,9 @@ class RequestBudget:
             elif cooldown:
                 pause = 'exchange cooldown'
                 pause_reason = 'rate_limit'
+            elif self.activation_source():
+                pause = 'autoclose registration has priority'
+                pause_reason = 'trading_capacity'
             else:
                 try:
                     self._protect_scheduled_checks('clearinghouseState', now, REQUEST_WEIGHTS['clearinghouseState'])

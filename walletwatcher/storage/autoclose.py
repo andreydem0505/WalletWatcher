@@ -44,6 +44,13 @@ class AutocloseStore:
             return [json.loads(row[0]) for row in self.db.execute(
                 'SELECT data FROM autoclose_rules WHERE bot_id=? AND active=1 ORDER BY rowid', (self.bot_id,))]
 
+    def queued_ids(self):
+        """Current registration demand, including commits between worker passes."""
+        with self.lock:
+            return {row[0] for row in self.db.execute(
+                "SELECT id FROM autoclose_rules WHERE bot_id=? AND active=1 AND cancelled=0 "
+                "AND json_extract(data, '$.state')='queued'", (self.bot_id,))}
+
     def for_user(self, user):
         with self.lock:
             return [json.loads(row[0]) for row in self.db.execute(

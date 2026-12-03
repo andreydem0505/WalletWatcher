@@ -81,6 +81,7 @@ class Application:
         self._client = value
         self.monitoring.client = self.portfolios.client = self.diagnostics.client = value
         self.commands.client = self.autoclose.requests = value
+        value.set_activation_source(self.autoclose_store.queued_ids)
 
     @property
     def config(self):
